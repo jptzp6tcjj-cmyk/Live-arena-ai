@@ -1,1 +1,90 @@
-
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LIVE ARENA AI</title>
+<style>
+:root{color-scheme:dark;--bg:#090d18;--panel:#121a2b;--line:#26334d;--cyan:#4de5ff;--pink:#ff4d9d;--gold:#ffd166}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 50% 0,#182544,var(--bg) 60%);color:#eef5ff;font:15px system-ui, sans-serif}
+header{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:20px;margin:0;letter-spacing:1px}h1 span{color:var(--cyan)}.status{font-size:12px;color:#a8b7d1}
+main{max-width:1100px;margin:auto;padding:16px;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(260px,1fr);gap:14px}
+.panel{background:linear-gradient(145deg,#151f33,#0e1524);border:1px solid var(--line);border-radius:16px;padding:15px;box-shadow:0 12px 35px #0005}
+h2{font-size:15px;margin:0 0 12px;color:var(--cyan)}canvas{width:100%;height:auto;display:block;background:#080e1c;border-radius:12px;border:1px solid #26334d}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}input,select,button{background:#0b1220;color:#eef5ff;border:1px solid #344562;border-radius:9px;padding:10px;font:inherit}input{min-width:0;flex:1}button{cursor:pointer}button.primary{background:#12384b;border-color:#287c96}button:active{transform:scale(.98)}
+.row{display:flex;gap:8px;margin:8px 0}.row>*{min-width:0}.muted{color:#8fa1bd;font-size:12px}.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.stat{background:#0b1322;border-radius:10px;padding:10px}.stat b{display:block;font-size:20px;color:var(--gold)}.stat small{color:#91a4c2}
+#feed{height:170px;overflow:auto;font-size:13px;line-height:1.55}.feedline{border-bottom:1px solid #24304a;padding:5px 0}.viewer{display:flex;justify-content:space-between;border-bottom:1px solid #24304a;padding:7px 0;font-size:13px}.pill{padding:4px 8px;border-radius:20px;background:#1a3040;color:var(--cyan);font-size:11px}
+@media(max-width:720px){main{grid-template-columns:1fr;padding:10px}.panel{padding:12px}header{padding:14px}}
+</style></head>
+<body>
+<header><h1>⚡ LIVE <span>ARENA AI</span></h1><div class="status" id="status">Servidor: conectando…</div></header>
+<main>
+<section class="panel">
+<h2 id="gameTitle">ARENA DE ROBOTS</h2>
+<canvas id="arena" width="900" height="520"></canvas>
+<div class="statgrid"><div class="stat"><b id="players">0</b><small>ESPECTADORES</small></div><div class="stat"><b id="events">0</b><small>EVENTOS</small></div><div class="stat"><b id="round">1</b><small>RONDA</small></div></div>
+<div class="controls"><button class="primary" id="arenaBtn">Arena de Robots</button><button id="likesBtn">Torre de Likes</button><button id="simBtn">Simular espectador</button></div>
+<p class="muted">Los eventos recibidos desde el servidor se muestran aquí. La simulación solo sirve para probar la interfaz.</p>
+</section>
+<aside style="display:grid;gap:14px;align-content:start">
+<section class="panel"><h2>CONEXIÓN TIKTOK LIVE</h2>
+<div class="row"><input id="tiktokUser" placeholder="Usuario de TikTok (sin @)"></div>
+<div class="row"><input id="adminToken" type="password" placeholder="Token administrador (si existe)"></div>
+<div class="controls"><button class="primary" id="connectBtn">Conectar LIVE</button><button id="disconnectBtn">Desconectar</button></div>
+<div class="muted" id="connectionInfo">La conexión real requiere que el servidor esté desplegado y que TikTok permita acceder al LIVE.</div>
+</section>
+<section class="panel"><h2>ESPECTADORES <span class="pill" id="viewerCount">0</span></h2><div id="viewers" class="muted">Esperando espectadores…</div></section>
+<section class="panel"><h2>ACTIVIDAD EN DIRECTO</h2><div id="feed"></div></section>
+<section class="panel"><h2>ADMINISTRACIÓN</h2><label class="muted"><input type="checkbox" id="prod"> Modo producción (sin simulación)</label><p class="muted">No actives producción hasta verificar la conexión real.</p></section>
+</aside></main>
+<script>
+const $=id=>document.getElementById(id);
+let socket, authorized=false, game="arena", eventCount=0, round=1, viewers=new Map(), tower=0, bots=[];
+const canvas=$("arena"),ctx=canvas.getContext("2d");
+function connectSocket(){
+ const proto=location.protocol==="https:"?"wss":"ws";
+ socket=new WebSocket(`${proto}://${location.host}/ws`);
+ socket.onopen=()=>{$("status").textContent="Servidor: conectado";};
+ socket.onclose=()=>{$("status").textContent="Servidor: desconectado (recarga para reintentar)";};
+ socket.onerror=()=>{$("status").textContent="No se pudo abrir WebSocket";};
+ socket.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return} handle(m)};
+}
+function send(data){if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify(data));else log("El servidor no está conectado.");}
+function auth(){if(authorized)return;send({cmd:"auth",token:$("adminToken").value});}
+function handle(m){
+ if(m.type==="hello"){game=m.game||game;$("prod").checked=!!m.production;updateGame();}
+ if(m.type==="auth"){authorized=m.ok;if(!m.ok)log("Token de administrador incorrecto.");}
+ if(m.type==="status"){$("connectionInfo").textContent=m.message||m.status;}
+ if(m.type==="error")log("ERROR: "+m.message);
+ if(m.type==="roster"){(m.viewers||[]).forEach(v=>viewers.set(v.id,v));renderViewers();}
+ if(["join","chat","like","gift"].includes(m.type)){eventCount++;if(m.user?.id)viewers.set(m.user.id,{...(viewers.get(m.user.id)||{}),...m.user});renderViewers();const name=m.user?.nickname||m.user?.username||"Espectador";let msg=m.type==="join"?`se ha unido`:m.type==="gift"?`envió ${m.giftName||"un regalo"} ×${m.repeat||1}`:m.type==="like"?`envió likes`: `comentó: ${m.text||""}`;log(`${name} ${msg}`);if(game==="likes"&&(m.type==="like"||m.type==="gift"))tower+=m.type==="like"?(m.count||1):(m.repeat||1)*5;draw();}
+ if(m.type==="game"){game=m.game;updateGame();}
+ if(m.type==="production")$("prod").checked=!!m.enabled;
+}
+function log(s){let d=document.createElement("div");d.className="feedline";d.textContent=s;$("feed").prepend(d);while($("feed").children.length>60)$("feed").lastChild.remove();}
+function renderViewers(){$("players").textContent=viewers.size;$("viewerCount").textContent=viewers.size;$("viewers").replaceChildren();[...viewers.values()].slice(-40).reverse().forEach(v=>{let d=document.createElement("div");d.className="viewer";let a=document.createElement("span"),b=document.createElement("span");a.textContent=v.nickname||v.username||"Espectador";b.textContent="LIVE";b.className="pill";d.append(a,b);$("viewers").append(d)});}
+function updateGame(){$("gameTitle").textContent=game==="arena"?"ARENA DE ROBOTS":"TORRE DE LIKES";draw();}
+function draw(){
+ ctx.clearRect(0,0,900,520);ctx.fillStyle="#0a1222";ctx.fillRect(0,0,900,520);
+ for(let x=0;x<900;x+=45){ctx.strokeStyle="#172640";ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,520);ctx.stroke();}
+ for(let y=0;y<520;y+=45){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(900,y);ctx.stroke();}
+ if(game==="arena"){
+  ctx.textAlign="center";ctx.font="bold 28px system-ui";ctx.fillStyle="#4de5ff";ctx.fillText("ARENA DE ROBOTS",450,65);
+  const n=Math.max(2,Math.min(10,viewers.size||2));
+  for(let i=0;i<n;i++){let x=120+(i%5)*165,y=180+Math.floor(i/5)*170;ctx.fillStyle=i%2?"#ff4d9d":"#4de5ff";ctx.beginPath();ctx.arc(x,y,34,0,Math.PI*2);ctx.fill();ctx.fillStyle="#07101d";ctx.fillRect(x-18,y-8,36,16);ctx.fillStyle="#eaf7ff";ctx.font="12px system-ui";ctx.fillText("BOT "+(i+1),x,y+58);}
+  ctx.fillStyle="#9fb4d3";ctx.font="16px system-ui";ctx.fillText("Los espectadores entran como robots de combate",450,480);
+ }else{
+  ctx.textAlign="center";ctx.fillStyle="#ffd166";ctx.font="bold 28px system-ui";ctx.fillText("TORRE DE LIKES",450,65);
+  let floors=Math.min(18,Math.floor(tower/10));for(let i=0;i<floors;i++){ctx.fillStyle=i%2?"#ff4d9d":"#4de5ff";ctx.fillRect(340,420-i*18,220,16); }
+  ctx.fillStyle="#fff";ctx.font="18px system-ui";ctx.fillText(`${tower} puntos · ${floors} pisos`,450,95);
+ }
+ $("events").textContent=eventCount;$("round").textContent=round;
+}
+$("connectBtn").onclick=()=>{auth();setTimeout(()=>send({cmd:"connect",user:$("tiktokUser").value}),120)};
+$("disconnectBtn").onclick=()=>{auth();setTimeout(()=>send({cmd:"disconnect"}),120)};
+$("arenaBtn").onclick=()=>{game="arena";updateGame();send({cmd:"setGame",game});};
+$("likesBtn").onclick=()=>{game="likes";updateGame();send({cmd:"setGame",game});};
+$("prod").onchange=e=>{auth();setTimeout(()=>send({cmd:"setProd",enabled:e.target.checked}),120)};
+$("simBtn").onclick=()=>{if($("prod").checked){log("La simulación está desactivada en producción.");return}let id="demo-"+Date.now();viewers.set(id,{id,nickname:"Invitado "+(viewers.size+1)});eventCount++;renderViewers();log("Invitado de prueba ha entrado.");draw();};
+connectSocket();draw();
+</script></body></html>
